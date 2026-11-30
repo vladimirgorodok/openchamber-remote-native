@@ -1,0 +1,17 @@
+# Local configuration (keystore, SDK paths)
+keystore.properties
+local.properties
+
+# Keystore files (не коммитить!)
+*.jks
+
+# Built APKs
+app/build/
+build/
+
+# IDE
+.idea/
+*.iml
+
+# Android Studio
+.gradle/

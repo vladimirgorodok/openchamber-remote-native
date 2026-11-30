@@ -1,0 +1,13 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!--
+  Сервер OpenChamber в локальной сети отдаётся по обычному HTTP
+  (http://192.168.x.x:38189). Разрешаем cleartext для всех адресов,
+  это осознанное решение: трафик ходит только внутри доверенной сети.
+-->
+<network-security-config>
+    <base-config cleartextTrafficPermitted="true">
+        <trust-anchors>
+            <certificates src="system" />
+        </trust-anchors>
+    </base-config>
+</network-security-config>
