@@ -102,17 +102,20 @@ class MainActivity : ComponentActivity() {
                     }
                 }
 
+                val activeProfile by vm.activeProfile.collectAsStateWithLifecycle()
+                val sessionCookie by vm.sessionCookie.collectAsStateWithLifecycle()
+
                 Box(Modifier.fillMaxSize()) {
                     when {
-                        vm.activeProfile == null -> ServerListScreen(vm, snackbar, onOpen = ::onServerOpen)
+                        activeProfile == null -> ServerListScreen(vm, snackbar, onOpen = ::onServerOpen)
 
-                        vm.sessionCookie != null -> ChatFlow(
-                            application, vm.activeProfile!!.url, vm.sessionCookie!!, snackbar,
+                        sessionCookie != null -> ChatFlow(
+                            application, activeProfile!!.url, sessionCookie!!, snackbar,
                         )
 
                         else -> PasswordDialog(
-                            serverName = vm.activeProfile!!.name.ifBlank { vm.activeProfile!!.url },
-                            initial = vm.activeProfile!!.password,
+                            serverName = activeProfile!!.name.ifBlank { activeProfile!!.url },
+                            initial = activeProfile!!.password,
                             onCancel = { vm.disconnect() },
                             onSubmit = { vm.doLogin(it) },
                         )
@@ -159,7 +162,32 @@ private fun ServerListScreen(
 
     val scanLauncher = rememberLauncherForActivityResult(ScanContract()) { result ->
         result.contents?.let { c ->
-            ConnectLinkParser.parse(c)?.let { link -> vm.submitLink(link) }
+            ConnectLinkParser.parse(c)?.let { link ->
+                val p = ru.openchamber.remote.ocremote.data.ServerProfile(
+                    id = java.util.UUID.randomUUID().toString(),
+                    name = link.label?.trim().takeUnless { it.isNullOrEmpty() }
+                        ?: ru.openchamber.remote.ocremote.data.ServerProfile.labelOf(link.serverUrl),
+                    url = link.serverUrl,
+                    password = "",
+                )
+                editing = p; showDialog = true
+            }
+        }
+    }
+
+    // Обработка deep link (openchamber://connect?...)
+    LaunchedEffect(vm.pendingLink) {
+        vm.pendingLink?.let { link ->
+            val p = ru.openchamber.remote.ocremote.data.ServerProfile(
+                id = java.util.UUID.randomUUID().toString(),
+                name = link.label?.trim().takeUnless { it.isNullOrEmpty() }
+                    ?: ru.openchamber.remote.ocremote.data.ServerProfile.labelOf(link.serverUrl),
+                url = link.serverUrl,
+                password = "",
+            )
+            editing = p
+            showDialog = true
+            vm.consumePendingLink()
         }
     }
 
@@ -203,10 +231,10 @@ private fun ServerListScreen(
             // Кнопки поиска
             item {
                 Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                    Button(onClick = {}, modifier = Modifier.weight(1f)) {
-                        Icon(Icons.Filled.Search, null)
+                    Button(onClick = { if (vm.scanning) vm.stopScan() else vm.startScan() }, modifier = Modifier.weight(1f)) {
+                        Icon(if (vm.scanning) Icons.Filled.Refresh else Icons.Filled.Search, null)
                         Spacer(Modifier.width(8.dp))
-                        Text("В сети")
+                        Text(if (vm.scanning) "Остановить" else "В сети")
                     }
                     OutlinedButton(onClick = {
                         scanLauncher.launch(ScanOptions().apply {
@@ -219,6 +247,45 @@ private fun ServerListScreen(
                         Icon(Icons.Filled.QrCodeScanner, null)
                         Spacer(Modifier.width(8.dp))
                         Text("QR")
+                    }
+                }
+            }
+
+            // Прогресс сканирования
+            if (vm.scanning) {
+                item {
+                    Column(Modifier.padding(vertical = 4.dp)) {
+                        LinearProgressIndicator(progress = { vm.scanProgress }, modifier = Modifier.fillMaxWidth())
+                        Spacer(Modifier.height(4.dp))
+                        Text("Поиск… ${(vm.scanProgress * 100).toInt()}%",
+                             style = MaterialTheme.typography.bodySmall,
+                             color = MaterialTheme.colorScheme.onSurfaceVariant)
+                    }
+                }
+            }
+
+            // Найденные в сети серверы
+            if (vm.discovered.isNotEmpty()) {
+                item {
+                    Text("Найдено в сети",
+                         style = MaterialTheme.typography.titleSmall,
+                         color = MaterialTheme.colorScheme.primary,
+                         modifier = Modifier.padding(top = 8.dp))
+                }
+                items(vm.discovered) { url ->
+                    Card(Modifier.fillMaxWidth()) {
+                        Row(Modifier.padding(12.dp).fillMaxWidth(),
+                            verticalAlignment = Alignment.CenterVertically) {
+                            Text(url, modifier = Modifier.weight(1f),
+                                 fontFamily = FontFamily.Monospace,
+                                 style = MaterialTheme.typography.bodyMedium)
+                            TextButton(onClick = {
+                                val p = ru.openchamber.remote.ocremote.data.ServerProfile(
+                                    id = java.util.UUID.randomUUID().toString(),
+                                    name = url, url = url, password = "")
+                                editing = p; showDialog = true
+                            }) { Text("Добавить") }
+                        }
                     }
                 }
             }

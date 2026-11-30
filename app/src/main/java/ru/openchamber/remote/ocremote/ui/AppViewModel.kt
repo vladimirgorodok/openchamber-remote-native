@@ -12,6 +12,9 @@ import androidx.lifecycle.viewModelScope
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
+import kotlinx.coroutines.flow.MutableStateFlow
+import kotlinx.coroutines.flow.StateFlow
+import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.launch
 import ru.openchamber.remote.ocremote.BuildConfig
 import ru.openchamber.remote.ocremote.data.ConnectLink
@@ -30,16 +33,16 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
     private val updateChecker = UpdateChecker(BuildConfig.UPDATE_REPO)
     private val settings = app.getSharedPreferences("settings", Context.MODE_PRIVATE)
 
+    // --- StateFlow для реактивных свойств (отслеживается Compose) ---
+    private val _activeProfile = MutableStateFlow<ServerProfile?>(null)
+    val activeProfile: StateFlow<ServerProfile?> = _activeProfile.asStateFlow()
+
+    private val _sessionCookie = MutableStateFlow<String?>(null)
+    val sessionCookie: StateFlow<String?> = _sessionCookie.asStateFlow()
+
+    // --- mutableStateOf для локальных/нереактивных свойств ---
     var profiles by mutableStateOf(store.load())
         private set
-    var activeProfile by mutableStateOf<ServerProfile?>(null)
-        private set
-
-    /** Cookie полученный при входе — передаётся в ChatViewModel. */
-    var sessionCookie by mutableStateOf<String?>(null)
-        internal set
-
-    /** Ссылка из QR-кода / deep link. */
     var pendingLink by mutableStateOf<ConnectLink?>(null)
         private set
 
@@ -48,7 +51,6 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
     fun consumeMessage() { message = null }
     fun showMessage(text: String) { message = text }
 
-    /** Обработка deep-link / QR схемы openchamber://… */
     fun handleIntent(intent: Intent?) {
         intent?.data?.let { uri ->
             if (uri.scheme.equals("openchamber", ignoreCase = true)) {
@@ -57,11 +59,7 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
         }
     }
 
-    /** Сохранить ссылку с планшета для добавления позже. */
-    fun submitLink(link: ConnectLink) {
-        pendingLink = link
-    }
-
+    fun submitLink(link: ConnectLink) { pendingLink = link }
     fun consumePendingLink() { pendingLink = null }
 
     fun updateDesktopMode(enabled: Boolean) {
@@ -72,40 +70,38 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
     /** Подключение к серверу: запускает асинхронный логин. */
     fun connect(profile: ServerProfile) {
         viewModelScope.launch {
-            activeProfile = profile
+            _activeProfile.value = profile
             val result = ensureSession(profile)
             if (result is SessionResult.Error) {
-                activeProfile = null
-                sessionCookie = null
+                _activeProfile.value = null
+                _sessionCookie.value = null
                 message = result.message
             }
+            // Если NeedsPassword — _sessionCookie остаётся null,
+            // Compose показывает PasswordDialog.
+            // Если Ok — _sessionCookie уже установлен в ensureSession.
         }
     }
 
     /** Сброс подключения: возвращает к экрану списка серверов. */
     fun disconnect() {
-        activeProfile = null
-        sessionCookie = null
+        _activeProfile.value = null
+        _sessionCookie.value = null
     }
 
-    /** Вход по паролю из диалога AUTHENTICATING. */
+    /** Вход по паролю из диалога. */
     fun doLogin(password: String) {
-        val profile = activeProfile ?: return
+        val p = _activeProfile.value ?: return
         viewModelScope.launch {
-            val result = OpenChamberClient.login(profile.url, password)
+            val result = OpenChamberClient.login(p.url, password)
             when (result) {
                 is OpenChamberClient.LoginResult.Success -> {
-                    sessionCookie = result.cookie
-                    saveProfile(profile.copy(password = password.trim()))
+                    _sessionCookie.value = result.cookie
+                    saveProfile(p.copy(password = password.trim()))
                 }
-                OpenChamberClient.LoginResult.NoPasswordNeeded -> sessionCookie = null
-                is OpenChamberClient.LoginResult.Unauthorized -> {
-                    message = "Неверный пароль"
-                    // Возвращаемся к состоянию ввода пароля — ничего не сбрасываем
-                }
-                is OpenChamberClient.LoginResult.Failed -> {
-                    message = result.message
-                }
+                OpenChamberClient.LoginResult.NoPasswordNeeded -> _sessionCookie.value = null
+                is OpenChamberClient.LoginResult.Unauthorized -> message = "Неверный пароль"
+                is OpenChamberClient.LoginResult.Failed -> message = result.message
             }
         }
     }
@@ -121,7 +117,7 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
     fun deleteProfile(profile: ServerProfile) {
         profiles = profiles.filterNot { it.id == profile.id }
         store.save(profiles)
-        if (activeProfile?.id == profile.id) activeProfile = null
+        if (_activeProfile.value?.id == profile.id) _activeProfile.value = null
     }
 
     fun startScan() {
@@ -142,7 +138,7 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
                 toMain {
                     discovered = result
                     if (result.isEmpty())
-                        message = "Сервер не найден. Проверьте, что планшет и телефон в одной сети, и добавьте адрес вручную."
+                        message = "Сервер не найден. Проверьте, что планшет и телефон в одной сети."
                 }
             } catch (e: CancellationException) { throw e }
             catch (t: Throwable) { toMain { message = "Ошибка поиска: ${t.message}" } }
@@ -162,39 +158,35 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
         data class Error(val message: String) : SessionResult
     }
 
-    /** Готовит сессию: проверяет живую cookie или выполняет вход. */
+    /** Пытается войти: сначала без пароля, потом с сохранённым. */
     private suspend fun ensureSession(profile: ServerProfile): SessionResult {
-        // Сначала пробем без пароля
         return when (val r = OpenChamberClient.login(profile.url, null)) {
             is OpenChamberClient.LoginResult.Success -> {
-                sessionCookie = r.cookie
+                _sessionCookie.value = r.cookie
                 r.cookie?.let { OpenChamberClient.injectCookie(profile.url, it) }
                 SessionResult.Ok
             }
             OpenChamberClient.LoginResult.NoPasswordNeeded -> {
-                sessionCookie = null
+                _sessionCookie.value = null
                 SessionResult.Ok
             }
             is OpenChamberClient.LoginResult.Unauthorized -> {
-                // Нужен пароль профиля или от пользователя
+                // Пробуем с сохранённым паролем
                 if (profile.password.isNotBlank()) {
-                    // Пробуем сохранитьнный пароль
                     when (val r2 = OpenChamberClient.login(profile.url, profile.password)) {
                         is OpenChamberClient.LoginResult.Success -> {
-                            sessionCookie = r2.cookie
+                            _sessionCookie.value = r2.cookie
                             r2.cookie?.let { OpenChamberClient.injectCookie(profile.url, it) }
                             SessionResult.Ok
                         }
                         OpenChamberClient.LoginResult.NoPasswordNeeded -> {
-                            sessionCookie = null
+                            _sessionCookie.value = null
                             SessionResult.Ok
                         }
-                        is OpenChamberClient.LoginResult.Unauthorized -> {
-                            SessionResult.NeedsPassword(if (profile.password.isNotEmpty()) r.message else null)
-                        }
-                        is OpenChamberClient.LoginResult.Failed -> {
+                        is OpenChamberClient.LoginResult.Unauthorized ->
+                            SessionResult.NeedsPassword("Неверный сохранённый пароль")
+                        is OpenChamberClient.LoginResult.Failed ->
                             SessionResult.Error("Нет соединения с сервером (${r2.message})")
-                        }
                     }
                 } else {
                     SessionResult.NeedsPassword(null)
@@ -241,11 +233,9 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
         viewModelScope.launch(Dispatchers.Main) { block() }
     }
 
-    // --- UI State (for WebView screen / legacy) ---
-
+    // --- UI State (legacy, для обратной совместимости) ---
     var desktopMode by mutableStateOf(settings.getBoolean(KEY_DESKTOP_MODE, true))
         private set
-
     var scanning by mutableStateOf(false)
         private set
     var scanProgress by mutableStateOf(0f)
