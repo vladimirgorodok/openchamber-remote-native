@@ -159,7 +159,16 @@ private fun ServerListScreen(
     }
 
     Scaffold(
-        topBar = { TopAppBar(title = { Text("OpenChamber Native") }) },
+        topBar = {
+            TopAppBar(
+                title = { Text("OpenChamber Native") },
+                actions = {
+                    IconButton(onClick = { vm.checkUpdate(manual = true) }) {
+                        Icon(Icons.Filled.Refresh, "Проверить обновления")
+                    }
+                },
+            )
+        },
         floatingActionButton = {
             FloatingActionButton(onClick = { editing = null; showDialog = true }) {
                 Icon(Icons.Filled.Add, "Добавить сервер")
