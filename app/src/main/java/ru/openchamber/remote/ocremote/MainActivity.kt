@@ -76,6 +76,11 @@ import ru.openchamber.remote.ocremote.ui.OpenChamberTheme
 import ru.openchamber.remote.ocremote.ui.chat.ChatMessage
 import ru.openchamber.remote.ocremote.ui.chat.SessionModel
 import ru.openchamber.remote.ocremote.ui.chat.ChatViewModel
+import ru.openchamber.remote.ocremote.util.FragType
+import ru.openchamber.remote.ocremote.util.MdFence
+import ru.openchamber.remote.ocremote.util.MdFragment
+import ru.openchamber.remote.ocremote.util.parseInlineMarkdown
+import ru.openchamber.remote.ocremote.util.splitFences
 
 class MainActivity : ComponentActivity() {
 
@@ -500,6 +505,7 @@ private fun ChatView(viewModel: ChatViewModel, snackbar: SnackbarHostState, onBa
 
 @Composable
 private fun MessageBubble(msg: ChatMessage, isUser: Boolean) {
+    val content = msg.content.ifEmpty { "(пустое)" }
     Card(
         modifier = Modifier.fillMaxWidth(),
         colors = CardDefaults.cardColors(
@@ -515,14 +521,20 @@ private fun MessageBubble(msg: ChatMessage, isUser: Boolean) {
                           else MaterialTheme.colorScheme.onSurfaceVariant,
                 modifier = Modifier.padding(bottom = 4.dp),
             )
-            Text(
-                msg.content.ifEmpty { "(пустое)" },
-                style = MaterialTheme.typography.bodyMedium,
-                fontFamily = FontFamily.Monospace,
-            )
+
+            // Разделяем на код-блоки и текст, рендерим последовательно
+            val fences = splitFences(content)
+            for (fence in fences) {
+                if (fence.isCode) {
+                    renderCodeBlock(fence)
+                } else {
+                    renderInlineContent(fence.content)
+                }
+            }
+
             msg.reasoning?.let {
                 Spacer(Modifier.height(4.dp))
-                Text("\uD83D\uDCAD $it", style = MaterialTheme.typography.bodySmall,
+                Text(reasoningEmoji + " $it", style = MaterialTheme.typography.bodySmall,
                      color = MaterialTheme.colorScheme.onSurfaceVariant, fontStyle = FontStyle.Italic)
             }
             if (msg.toolCalls.isNotEmpty()) {
@@ -533,6 +545,48 @@ private fun MessageBubble(msg: ChatMessage, isUser: Boolean) {
                     color = MaterialTheme.colorScheme.secondary,
                 )
             }
+        }
+    }
+}
+
+// Текстовый эмодзи, чтобы не сломать компиляцию
+private val reasoningEmoji by lazy { "\uD83D\uDCAD" }
+
+@Composable
+private fun renderCodeBlock(fence: MdFence) {
+    Card(
+        modifier = Modifier.fillMaxWidth().padding(vertical = 4.dp),
+        colors = CardDefaults.cardColors(
+            containerColor = MaterialTheme.colorScheme.surfaceVariant,
+        ),
+    ) {
+        Column(Modifier.padding(8.dp)) {
+            if (fence.lang.isNotBlank()) {
+                Text(fence.lang, style = MaterialTheme.typography.labelSmall,
+                     color = MaterialTheme.colorScheme.onSurfaceVariant,
+                     modifier = Modifier.padding(bottom = 2.dp))
+            }
+            Text(fence.content, style = MaterialTheme.typography.bodyMedium,
+                 fontFamily = FontFamily.Monospace)
+        }
+    }
+}
+
+@Composable
+private fun renderInlineContent(text: String) {
+    val fragments = parseInlineMarkdown(text)
+    for (frag in fragments) {
+        when (frag.type) {
+            FragType.TEXT -> Text(frag.content, style = MaterialTheme.typography.bodyMedium)
+            FragType.BOLD -> Text(frag.content, style = MaterialTheme.typography.bodyMedium,
+                                  fontWeight = androidx.compose.ui.text.font.FontWeight.Bold)
+            FragType.ITALIC -> Text(frag.content, style = MaterialTheme.typography.bodyMedium,
+                                    fontStyle = FontStyle.Italic)
+            FragType.CODE -> Text(frag.content, style = MaterialTheme.typography.bodyMedium,
+                                  fontFamily = FontFamily.Monospace)
+            FragType.STRIKETHROUGH -> Text(frag.content, style = MaterialTheme.typography.bodyMedium,
+                                           color = androidx.compose.ui.graphics.Color(0xFF888888))
+            else -> Text(frag.content, style = MaterialTheme.typography.bodyMedium)
         }
     }
 }
