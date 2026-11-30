@@ -34,6 +34,22 @@ jobs:
       - name: Drop local aapt2 override
         run: sed -i '/aapt2FromMavenOverride/d' gradle.properties
 
+      # Распаковать keystore из base64-секрета (как в freeaikeys)
+      - name: Decode Keystore
+        run: |
+          mkdir -p keystore
+          echo "${{ secrets.KEYSTORE_BASE64 }}" | base64 -d > keystore/release.jks
+          ls -la keystore/release.jks
+
+      - name: Write keystore.properties
+        run: |
+          cat > keystore.properties <<EOF
+          storeFile=keystore/release.jks
+          storePassword=${{ secrets.KEYSTORE_PASSWORD }}
+          keyAlias=${{ secrets.KEY_ALIAS }}
+          keyPassword=${{ secrets.KEY_PASSWORD }}
+          EOF
+
       - name: Grant execute permission for gradlew
         run: chmod +x ./gradlew
 
@@ -46,11 +62,9 @@ jobs:
           VERSION="${GITHUB_REF_NAME#v}"
           [ "$VERSION" = "$GITHUB_REF_NAME" ] && VERSION="dev"
           NAME="OpenChamberNative-${VERSION}.apk"
-          # AGP 8.x может назвать файл по-разному — берём первый .apk из release папки
           APK=$(find app/build/outputs/apk/release -name "*.apk" -type f | head -1)
           if [ -z "$APK" ]; then
-            echo "::error::APK не найден в release outputs"
-            ls -la app/build/outputs/apk/release/
+            echo "::error::APK не найден"
             exit 1
           fi
           cp "$APK" "$NAME"
