@@ -1,5 +1,6 @@
 package ru.openchamber.remote.ocremote
 
+import android.app.Application
 import android.content.Intent
 import android.os.Bundle
 import androidx.activity.ComponentActivity
@@ -19,25 +20,40 @@ import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
+import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.filled.ArrowBack
 import androidx.compose.material.icons.filled.Add
+import androidx.compose.material.icons.filled.Delete
+import androidx.compose.material.icons.filled.Edit
+import androidx.compose.material.icons.filled.MoreVert
+import androidx.compose.material.icons.filled.PlayArrow
+import androidx.compose.material.icons.filled.QrCodeScanner
+import androidx.compose.material.icons.filled.Refresh
+import androidx.compose.material.icons.filled.Search
 import androidx.compose.material.icons.filled.Send
+import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
 import androidx.compose.material3.Card
 import androidx.compose.material3.CardDefaults
 import androidx.compose.material3.CircularProgressIndicator
+import androidx.compose.material3.DropdownMenu
+import androidx.compose.material3.DropdownMenuItem
 import androidx.compose.material3.ExperimentalMaterial3Api
+import androidx.compose.material3.FloatingActionButton
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.LinearProgressIndicator
 import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.Scaffold
 import androidx.compose.material3.SnackbarHost
 import androidx.compose.material3.SnackbarHostState
 import androidx.compose.material3.Text
+import androidx.compose.material3.TextButton
 import androidx.compose.material3.TopAppBar
+import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
@@ -48,12 +64,15 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.text.font.FontStyle
+import androidx.compose.ui.text.input.KeyboardType
+import androidx.compose.ui.text.input.PasswordVisualTransformation
 import androidx.compose.ui.unit.dp
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
+import com.journeyapps.barcodescanner.ScanContract
+import com.journeyapps.barcodescanner.ScanOptions
 import ru.openchamber.remote.ocremote.data.ConnectLinkParser
 import ru.openchamber.remote.ocremote.ui.AppViewModel
 import ru.openchamber.remote.ocremote.ui.OpenChamberTheme
-import ru.openchamber.remote.ocremote.ui.SetupScreen
 import ru.openchamber.remote.ocremote.ui.chat.ChatMessage
 import ru.openchamber.remote.ocremote.ui.chat.SessionModel
 import ru.openchamber.remote.ocremote.ui.chat.ChatViewModel
@@ -62,16 +81,11 @@ class MainActivity : ComponentActivity() {
 
     private val vm: AppViewModel by viewModels()
 
-    // Храним URL текущего сервера для передачи в ChatViewModel при recreation.
-    private var currentServerUrl = ""
-    private var currentVmKey = 0L
-
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
         handleConnectIntent(intent)
         setContent {
             OpenChamberTheme {
-                val profile = vm.activeProfile
                 val snackbar = remember { SnackbarHostState() }
 
                 LaunchedEffect(Unit) { vm.checkUpdate() }
@@ -84,20 +98,18 @@ class MainActivity : ComponentActivity() {
                 }
 
                 Box(Modifier.fillMaxSize()) {
-                    if (profile == null) {
-                        SetupScreen(vm, onOpen = { vm.connect(it) })
-                    } else {
-                        LaunchedEffect(profile.id) {
-                            currentServerUrl = profile.url
-                            currentVmKey++
-                        }
-                        val chatVm = remember(currentVmKey) {
-                            ChatViewModel(application, currentServerUrl, "")
-                        }
-                        SessionListScreen(
-                            viewModel = chatVm,
-                            onSessionClick = { s -> chatVm.selectSession(s.id) },
-                            onCreateNew = { chatVm.loadSessionsList() },
+                    when {
+                        vm.activeProfile == null -> ServerListScreen(vm, snackbar, onOpen = ::onServerOpen)
+
+                        vm.sessionCookie != null -> ChatFlow(
+                            application, vm.activeProfile!!.url, vm.sessionCookie!!, snackbar,
+                        )
+
+                        else -> PasswordDialog(
+                            serverName = vm.activeProfile!!.name.ifBlank { vm.activeProfile!!.url },
+                            initial = vm.activeProfile!!.password,
+                            onCancel = { vm.disconnect() },
+                            onSubmit = { vm.doLogin(it) },
                         )
                     }
                     SnackbarHost(snackbar, modifier = Modifier.align(Alignment.BottomCenter))
@@ -106,55 +118,157 @@ class MainActivity : ComponentActivity() {
         }
     }
 
+    /** Пользователь нажал «Открыть» сервер — запускаем логин. */
+    private fun onServerOpen(profile: ru.openchamber.remote.ocremote.data.ServerProfile) {
+        vm.connect(profile)
+    }
+
     override fun onNewIntent(intent: Intent) {
         super.onNewIntent(intent)
-        setIntent(intent)
-        handleConnectIntent(intent)
+        vm.handleIntent(intent)
     }
 
     private fun handleConnectIntent(intent: Intent?) {
-        intent?.data?.let { data ->
-            if (data.scheme.equals("openchamber", ignoreCase = true)) {
-                ConnectLinkParser.parse(data.toString())?.let(vm::submitLink)
+        intent?.data?.let { uri ->
+            if (uri.scheme.equals("openchamber", ignoreCase = true)) {
+                ConnectLinkParser.parse(uri.toString())?.let(vm::submitLink)
             }
         }
     }
 }
 
 // =============================================
-// Session List Screen
+// Server List Screen
 // =============================================
 
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
-fun SessionListScreen(viewModel: ChatViewModel,
-                      onSessionClick: (SessionModel) -> Unit,
-                      onCreateNew: () -> Unit) {
-    val sessions by viewModel.sessionsList.collectAsStateWithLifecycle()
+private fun ServerListScreen(
+    vm: AppViewModel,
+    snackbar: SnackbarHostState,
+    onOpen: (ru.openchamber.remote.ocremote.data.ServerProfile) -> Unit,
+) {
+    val profiles = vm.profiles
+    var showDialog by remember { mutableStateOf(false) }
+    var editing by remember { mutableStateOf<ru.openchamber.remote.ocremote.data.ServerProfile?>(null) }
+
+    val scanLauncher = rememberLauncherForActivityResult(ScanContract()) { result ->
+        result.contents?.let { c ->
+            ConnectLinkParser.parse(c)?.let { link -> vm.submitLink(link) }
+        }
+    }
 
     Scaffold(
-        topBar = {
-            TopAppBar(
-                title = { Text("Сессии") },
-                actions = {
-                    IconButton(onClick = onCreateNew) {
-                        Icon(Icons.Filled.Add, "Новая сессия")
-                    }
-                },
-            )
+        topBar = { TopAppBar(title = { Text("OpenChamber Native") }) },
+        floatingActionButton = {
+            FloatingActionButton(onClick = { editing = null; showDialog = true }) {
+                Icon(Icons.Filled.Add, "Добавить сервер")
+            }
         },
     ) { padding ->
-        if (sessions.isEmpty()) {
-            Box(Modifier.fillMaxSize().padding(padding), contentAlignment = Alignment.Center) {
-                Text("Нет сессий", style = MaterialTheme.typography.bodyLarge,
+        LazyColumn(
+            modifier = Modifier.fillMaxSize().padding(padding),
+            contentPadding = PaddingValues(horizontal = 16.dp, vertical = 8.dp),
+            verticalArrangement = Arrangement.spacedBy(8.dp),
+        ) {
+            // Баннер с инструкцией
+            item {
+                Card(colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surfaceVariant)) {
+                    Column(Modifier.padding(12.dp)) {
+                        Text("Подключитесь к серверу OpenChamber на планшете",
+                             style = MaterialTheme.typography.titleSmall)
+                        Spacer(Modifier.height(4.dp))
+                        Text("openchamber serve --lan --port ${BuildConfig.DEFAULT_PORT} --ui-password пароль",
+                             style = MaterialTheme.typography.bodySmall,
+                             color = MaterialTheme.colorScheme.onSurfaceVariant,
+                             fontFamily = FontFamily.Monospace)
+                    }
+                }
+            }
+
+            // Кнопки поиска
+            item {
+                Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                    Button(onClick = {}, modifier = Modifier.weight(1f)) {
+                        Icon(Icons.Filled.Search, null)
+                        Spacer(Modifier.width(8.dp))
+                        Text("В сети")
+                    }
+                    OutlinedButton(onClick = {
+                        scanLauncher.launch(ScanOptions().apply {
+                            setDesiredBarcodeFormats(ScanOptions.QR_CODE)
+                            setPrompt("QR-код с планшета")
+                            setBeepEnabled(false)
+                            setOrientationLocked(false)
+                        })
+                    }) {
+                        Icon(Icons.Filled.QrCodeScanner, null)
+                        Spacer(Modifier.width(8.dp))
+                        Text("QR")
+                    }
+                }
+            }
+
+            // Список серверов
+            if (profiles.isEmpty()) {
+                item {
+                    Text("Нет сохранённых серверов.", style = MaterialTheme.typography.bodyMedium,
+                         color = MaterialTheme.colorScheme.onSurfaceVariant)
+                }
+            } else {
+                items(profiles) { p ->
+                    ServerCardItem(
+                        p,
+                        onOpen = { onOpen(p) },
+                        onEdit = { editing = p; showDialog = true },
+                        onDelete = { vm.deleteProfile(p) },
+                    )
+                }
+            }
+        }
+    }
+
+    if (showDialog) {
+        ServerDialog(
+            editing,
+            onDismiss = { showDialog = false },
+            onSave = { vm.saveProfile(it); showDialog = false },
+        )
+    }
+}
+
+@Composable
+private fun ServerCardItem(
+    profile: ru.openchamber.remote.ocremote.data.ServerProfile,
+    onOpen: () -> Unit,
+    onEdit: () -> Unit,
+    onDelete: () -> Unit,
+) {
+    var menu by remember { mutableStateOf(false) }
+    Card(Modifier.fillMaxWidth()) {
+        Row(
+            Modifier.padding(start = 12.dp, top = 8.dp, bottom = 8.dp, end = 4.dp).fillMaxWidth(),
+            verticalAlignment = Alignment.CenterVertically,
+        ) {
+            Column(Modifier.weight(1f)) {
+                Text(profile.name.ifBlank { profile.url }, style = MaterialTheme.typography.titleMedium)
+                Text(profile.url, style = MaterialTheme.typography.bodySmall, fontFamily = FontFamily.Monospace,
                      color = MaterialTheme.colorScheme.onSurfaceVariant)
             }
-        } else {
-            LazyColumn(modifier = Modifier.fillMaxSize().padding(padding),
-                       contentPadding = PaddingValues(horizontal = 16.dp, vertical = 8.dp),
-                       verticalArrangement = Arrangement.spacedBy(8.dp)) {
-                items(sessions) { session ->
-                    SessionCard(session, onClick = { onSessionClick(session) })
+            IconButton(onClick = onOpen) { Icon(Icons.Filled.PlayArrow, "Открыть") }
+            Box {
+                IconButton(onClick = { menu = true }) { Icon(Icons.Filled.MoreVert, null) }
+                DropdownMenu(expanded = menu, onDismissRequest = { menu = false }) {
+                    DropdownMenuItem(
+                        text = { Text("Изменить") },
+                        onClick = { menu = false; onEdit() },
+                        leadingIcon = { Icon(Icons.Filled.Edit, null) },
+                    )
+                    DropdownMenuItem(
+                        text = { Text("Удалить") },
+                        onClick = { menu = false; onDelete() },
+                        leadingIcon = { Icon(Icons.Filled.Delete, null) },
+                    )
                 }
             }
         }
@@ -162,7 +276,134 @@ fun SessionListScreen(viewModel: ChatViewModel,
 }
 
 @Composable
-private fun SessionCard(session: SessionModel, onClick: () -> Unit) {
+private fun ServerDialog(
+    initial: ru.openchamber.remote.ocremote.data.ServerProfile?,
+    onDismiss: () -> Unit,
+    onSave: (ru.openchamber.remote.ocremote.data.ServerProfile) -> Unit,
+) {
+    var name by remember { mutableStateOf(initial?.name.orEmpty()) }
+    var url by remember { mutableStateOf(initial?.url ?: "http://") }
+    var password by remember { mutableStateOf(initial?.password.orEmpty()) }
+
+    AlertDialog(
+        onDismissRequest = onDismiss,
+        title = { Text(if (initial == null) "Новый сервер" else "Сервер") },
+        text = {
+            Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
+                OutlinedTextField(value = name, onValueChange = { name = it },
+                                  label = { Text("Название") }, singleLine = true,
+                                  modifier = Modifier.fillMaxWidth())
+                OutlinedTextField(value = url, onValueChange = { url = it }, label = { Text("Адрес") },
+                                  placeholder = { Text("${BuildConfig.DEFAULT_PORT}") }, singleLine = true,
+                                  keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Uri),
+                                  modifier = Modifier.fillMaxWidth())
+                OutlinedTextField(value = password, onValueChange = { password = it },
+                                  label = { Text("Пароль веб-интерфейса") }, singleLine = true,
+                                  visualTransformation = PasswordVisualTransformation(),
+                                  modifier = Modifier.fillMaxWidth())
+            }
+        },
+        confirmButton = {
+            TextButton(onClick = {
+                val n = ru.openchamber.remote.ocremote.data.ServerProfile.normalizeUrl(url)
+                if (ru.openchamber.remote.ocremote.data.ServerProfile.looksValid(n)) {
+                    onSave(ru.openchamber.remote.ocremote.data.ServerProfile(
+                        id = initial?.id ?: java.util.UUID.randomUUID().toString(),
+                        name = name.ifBlank { n },
+                        url = n,
+                        password = password.trim(),
+                    ))
+                }
+            }) { Text("Сохранить") }
+        },
+        dismissButton = { TextButton(onClick = onDismiss) { Text("Отмена") } },
+    )
+}
+
+// =============================================
+// Password Dialog
+// =============================================
+
+@Composable
+fun PasswordDialog(
+    serverName: String,
+    initial: String,
+    onCancel: () -> Unit,
+    onSubmit: (String) -> Unit,
+) {
+    var pw by remember { mutableStateOf(initial) }
+    var submitting by remember { mutableStateOf(false) }
+
+    AlertDialog(
+        onDismissRequest = onCancel,
+        title = { Text("Вход на $serverName") },
+        text = {
+            Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
+                Text("Введите пароль веб-интерфейса OpenChamber.", style = MaterialTheme.typography.bodyMedium)
+                OutlinedTextField(
+                    value = pw,
+                    onValueChange = { if (!submitting) pw = it },
+                    label = { Text("Пароль") },
+                    singleLine = true,
+                    visualTransformation = PasswordVisualTransformation(),
+                    modifier = Modifier.fillMaxWidth(),
+                    enabled = !submitting,
+                )
+            }
+        },
+        confirmButton = {
+            TextButton(
+                onClick = { if (pw.isNotBlank() && !submitting) { submitting = true; onSubmit(pw) } },
+                enabled = pw.isNotBlank() && !submitting,
+            ) { Text("Войти") }
+        },
+        dismissButton = { TextButton(onClick = onCancel, enabled = !submitting) { Text("Отмена") } },
+    )
+}
+
+// =============================================
+// Chat Flow — единый экран сессий и чата
+// =============================================
+
+@Composable
+fun ChatFlow(appRef: Application, serverUrl: String, sessionCookie: String, snackbar: SnackbarHostState) {
+    val chatVm = remember(serverUrl, sessionCookie) {
+        ChatViewModel(appRef, serverUrl, sessionCookie)
+    }
+    val sessionId by chatVm.sessionId.collectAsStateWithLifecycle()
+    var showChat by remember(sessionId) { mutableStateOf(sessionId != null) }
+
+    if (showChat && sessionId != null) {
+        ChatView(chatVm, snackbar, onBack = { showChat = false })
+    } else {
+        SessionListView(chatVm, snackbar)
+    }
+}
+
+@OptIn(ExperimentalMaterial3Api::class)
+@Composable
+private fun SessionListView(viewModel: ChatViewModel, snackbar: SnackbarHostState) {
+    val sessions by viewModel.sessionsList.collectAsStateWithLifecycle()
+
+    Scaffold(topBar = {
+        TopAppBar(title = { Text("Сессии") }, actions = {
+            IconButton(onClick = { viewModel.loadSessionsList() }) { Icon(Icons.Filled.Refresh, null) }
+        })
+    }) { padding ->
+        LazyColumn(
+            modifier = Modifier.fillMaxSize().padding(padding),
+            contentPadding = PaddingValues(horizontal = 16.dp, vertical = 8.dp),
+            verticalArrangement = Arrangement.spacedBy(8.dp),
+        ) {
+            items(sessions) { s ->
+                SessionItem(s, onClick = { viewModel.selectSession(s.id) })
+            }
+        }
+    }
+}
+
+@Composable
+private fun SessionItem(session: SessionModel, onClick: () -> Unit) {
     Card(modifier = Modifier.fillMaxWidth().clickable(onClick = onClick)) {
         Column(Modifier.padding(12.dp)) {
             Text(session.name, style = MaterialTheme.typography.titleMedium, maxLines = 1)
@@ -175,36 +416,33 @@ private fun SessionCard(session: SessionModel, onClick: () -> Unit) {
     }
 }
 
-// =============================================
-// Chat Screen
-// =============================================
-
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
-fun ChatScreen(viewModel: ChatViewModel, onBack: () -> Unit) {
-    val sessionId by viewModel.sessionId.collectAsStateWithLifecycle()
+private fun ChatView(viewModel: ChatViewModel, snackbar: SnackbarHostState, onBack: () -> Unit) {
     val messages by viewModel.messages.collectAsStateWithLifecycle()
     val streaming by viewModel.isStreaming.collectAsStateWithLifecycle()
     val loading by viewModel.isLoadingHistory.collectAsStateWithLifecycle()
     val error by viewModel.error.collectAsStateWithLifecycle()
-    var inputText by remember { mutableStateOf("") }
+    var input by remember { mutableStateOf("") }
 
-    Scaffold(
-        topBar = {
-            TopAppBar(
-                title = { Text(text = sessionId?.let { "Чат #$it" } ?: "Чат") },
-                navigationIcon = {
-                    IconButton(onClick = onBack) {
-                        Icon(Icons.AutoMirrored.Filled.ArrowBack, "Назад")
-                    }
-                },
-            )
-        },
-    ) { padding ->
+    LaunchedEffect(viewModel.error.value) {
+        viewModel.error.value?.let { msg ->
+            snackbar.showSnackbar(msg)
+            viewModel.setError(null)
+        }
+    }
+
+    Scaffold(topBar = {
+        TopAppBar(title = { Text("Чат") }, navigationIcon = {
+            IconButton(onClick = onBack) { Icon(Icons.AutoMirrored.Filled.ArrowBack, "Назад") }
+        })
+    }) { padding ->
         Column(Modifier.fillMaxSize().padding(padding)) {
-            LazyColumn(modifier = Modifier.weight(1f),
-                       contentPadding = PaddingValues(horizontal = 16.dp, vertical = 8.dp),
-                       verticalArrangement = Arrangement.spacedBy(8.dp)) {
+            LazyColumn(
+                modifier = Modifier.weight(1f),
+                contentPadding = PaddingValues(horizontal = 16.dp, vertical = 8.dp),
+                verticalArrangement = Arrangement.spacedBy(8.dp),
+            ) {
                 if (messages.isEmpty() && !loading) {
                     item {
                         Box(Modifier.fillMaxWidth(), Alignment.Center) {
@@ -213,45 +451,43 @@ fun ChatScreen(viewModel: ChatViewModel, onBack: () -> Unit) {
                         }
                     }
                 }
-                items(messages) { msg ->
-                    MessageBubble(msg, isUser = msg.role == "user")
-                }
-                if (loading) {
-                    item {
-                        Box(Modifier.fillMaxWidth(), Alignment.Center) {
-                            CircularProgressIndicator(Modifier.padding(16.dp))
-                        }
-                    }
-                }
+                items(messages) { msg -> MessageBubble(msg, isUser = msg.role == "user") }
+                if (loading) item { CircularProgressIndicator(Modifier.padding(16.dp)) }
             }
-
             if (streaming) LinearProgressIndicator(Modifier.fillMaxWidth())
-
-            if (error != null) {
+            error?.let {
                 Card(
                     modifier = Modifier.fillMaxWidth().padding(horizontal = 8.dp, vertical = 4.dp),
                     colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.errorContainer),
                 ) {
-                    Text(error!!, color = MaterialTheme.colorScheme.onErrorContainer,
+                    Text(it, color = MaterialTheme.colorScheme.onErrorContainer,
                          modifier = Modifier.padding(8.dp))
                 }
             }
-
             Row(Modifier.fillMaxWidth().padding(8.dp), verticalAlignment = Alignment.Bottom) {
                 OutlinedTextField(
-                    value = inputText, onValueChange = { inputText = it },
+                    value = input, onValueChange = { input = it },
                     modifier = Modifier.weight(1f),
-                    placeholder = { Text("Сообщение...") }, maxLines = 4,
+                    placeholder = { Text("Сообщение...") },
+                    maxLines = 4,
                 )
                 Spacer(Modifier.width(8.dp))
-                Button(
-                    onClick = { if (inputText.isNotBlank()) { viewModel.sendPrompt(inputText); inputText = "" } },
-                    enabled = inputText.isNotBlank(),
-                ) { Icon(Icons.Filled.Send, "Отправить") }
+                Button(onClick = {
+                    if (input.isNotBlank()) {
+                        viewModel.sendPrompt(input)
+                        input = ""
+                    }
+                }, enabled = input.isNotBlank()) {
+                    Icon(Icons.Filled.Send, "Отправить")
+                }
             }
         }
     }
 }
+
+// =============================================
+// Message Bubble
+// =============================================
 
 @Composable
 private fun MessageBubble(msg: ChatMessage, isUser: Boolean) {
@@ -259,27 +495,34 @@ private fun MessageBubble(msg: ChatMessage, isUser: Boolean) {
         modifier = Modifier.fillMaxWidth(),
         colors = CardDefaults.cardColors(
             containerColor = if (isUser) MaterialTheme.colorScheme.primaryContainer
-                             else MaterialTheme.colorScheme.surfaceVariant,
+                              else MaterialTheme.colorScheme.surfaceVariant,
         ),
     ) {
         Column(Modifier.padding(12.dp)) {
-            Text(if (isUser) "Вы" else "Ассистент",
-                 style = MaterialTheme.typography.labelSmall,
-                 color = if (isUser) MaterialTheme.colorScheme.onPrimaryContainer
+            Text(
+                if (isUser) "Вы" else "Ассистент",
+                style = MaterialTheme.typography.labelSmall,
+                color = if (isUser) MaterialTheme.colorScheme.onPrimaryContainer
                           else MaterialTheme.colorScheme.onSurfaceVariant,
-                 modifier = Modifier.padding(bottom = 4.dp))
-            Text(msg.content.ifEmpty { "(пустое)" },
-                 style = MaterialTheme.typography.bodyMedium, fontFamily = FontFamily.Monospace)
-            if (!msg.reasoning.isNullOrEmpty()) {
+                modifier = Modifier.padding(bottom = 4.dp),
+            )
+            Text(
+                msg.content.ifEmpty { "(пустое)" },
+                style = MaterialTheme.typography.bodyMedium,
+                fontFamily = FontFamily.Monospace,
+            )
+            msg.reasoning?.let {
                 Spacer(Modifier.height(4.dp))
-                Text("💭 ${msg.reasoning}", style = MaterialTheme.typography.bodySmall,
+                Text("\uD83D\uDCAD $it", style = MaterialTheme.typography.bodySmall,
                      color = MaterialTheme.colorScheme.onSurfaceVariant, fontStyle = FontStyle.Italic)
             }
             if (msg.toolCalls.isNotEmpty()) {
                 Spacer(Modifier.height(4.dp))
-                Text(msg.toolCalls.map { it.name }.joinToString(", "),
-                     style = MaterialTheme.typography.labelSmall,
-                     color = MaterialTheme.colorScheme.secondary)
+                Text(
+                    msg.toolCalls.map { it.name }.joinToString(", "),
+                    style = MaterialTheme.typography.labelSmall,
+                    color = MaterialTheme.colorScheme.secondary,
+                )
             }
         }
     }
