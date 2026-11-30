@@ -21,10 +21,10 @@ android {
 
     defaultConfig {
         applicationId = "ru.openchamber.remote.ocremote"
-        minSdk = 26
-        targetSdk = 35
-        versionCode = 1
-        versionName = "0.1.0"
+        minSdk = 24
+        targetSdk = 36
+        versionCode = 2
+        versionName = "0.1.1"
 
         vectorDrawables { useSupportLibrary = true }
         buildConfigField("String", "UPDATE_REPO", "\"vladimirgorodok/openchamber-remote-native\"")
