@@ -3,9 +3,12 @@ package ru.openchamber.remote.ocremote.ui.chat
 import android.app.Application
 import androidx.lifecycle.AndroidViewModel
 import androidx.lifecycle.viewModelScope
+import kotlinx.coroutines.Job
+import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
+import kotlinx.coroutines.isActive
 import kotlinx.coroutines.launch
 import org.json.JSONArray
 import org.json.JSONException
@@ -21,58 +24,121 @@ data class SessionModel(
     val updatedAt: Long = 0,
 )
 
-fun listOfSessionsFromRaw(raw: String): List<SessionModel> {
+/**
+ * Достаёт массив из ответа OpenCode 2.x.
+ *
+ * Список сессий приходит как `{ data: [...] }` (иногда с `cursor`), а старые
+ * версии отдавали просто массив. Поддерживаем оба варианта.
+ */
+private fun arrayFromResponse(raw: String): JSONArray? {
+    val trimmed = raw.trim()
+    if (trimmed.isEmpty()) return null
     return try {
-        val ja = JSONArray(raw)
-        val list = mutableListOf<SessionModel>()
-        for (i in 0 until ja.length()) {
-            val obj = ja.optJSONObject(i) ?: continue
-            list.add(SessionModel(
-                id = obj.optString("id", ""),
-                name = if (obj.has("title")) obj.optString("title", "New Chat") else obj.optString("name", "New Chat"),
-                directory = obj.optString("directory", ""),
-                archived = obj.optBoolean("archived", false),
-                updatedAt = if (obj.has("updatedAt")) obj.optLong("updatedAt") else obj.optLong("updated_at", 0L),
-            ))
-        }
-        list.filterNot { it.archived }
+        if (trimmed.startsWith("[")) JSONArray(trimmed)
+        else JSONObject(trimmed).optJSONArray("data")
     } catch (e: JSONException) {
-        emptyList()
+        null
     }
+}
+
+fun listOfSessionsFromRaw(raw: String): List<SessionModel> {
+    val ja = arrayFromResponse(raw) ?: return emptyList()
+    val list = mutableListOf<SessionModel>()
+    for (i in 0 until ja.length()) {
+        val obj = ja.optJSONObject(i) ?: continue
+        val id = obj.optString("id", "")
+        if (id.isBlank()) continue
+
+        // Архивные — в `time.archived`, дочерние — с непустым `parentID`.
+        val time = obj.optJSONObject("time")
+        val archivedAt = time?.optLong("archived", 0L) ?: 0L
+        if (archivedAt > 0L || obj.optBoolean("archived", false)) continue
+        val parentID = obj.optString("parentID", "")
+        if (parentID.isNotBlank()) continue
+
+        val location = obj.optJSONObject("location")
+        list.add(
+            SessionModel(
+                id = id,
+                name = obj.optString("title").ifBlank {
+                    obj.optString("name", "Новая сессия")
+                },
+                directory = location?.optString("directory").orEmpty()
+                    .ifBlank { obj.optString("directory", "") },
+                archived = false,
+                updatedAt = time?.optLong("updated", 0L)
+                    ?: obj.optLong("updatedAt", obj.optLong("updated_at", 0L)),
+            ),
+        )
+    }
+    return list.sortedByDescending { it.updatedAt }
 }
 
 fun listOfMessagesFromRaw(raw: String): List<ChatMessage> {
-    return try {
-        val ja = JSONArray(raw)
-        val list = mutableListOf<ChatMessage>()
-        for (i in 0 until ja.length()) {
-            val obj = ja.optJSONObject(i) ?: continue
-            list.add(ChatMessage(
-                id = if (obj.has("message_id")) obj.optString("message_id") else obj.optString("id", ""),
-                role = if (obj.has("author")) obj.optString("author", "assistant") else obj.optString("role", "assistant"),
-                content = if (obj.has("text")) obj.optString("text") else obj.optString("content", ""),
-                timestamp = if (obj.has("created_at")) obj.optLong("created_at") else obj.optLong("timestamp", 0L),
-                reasoning = takeIfEmpty(obj.optString("reasoning")).takeIf { it != null },
-                toolCalls = parseToolCalls(obj),
-            ))
-        }
-        list
-    } catch (e: JSONException) {
-        emptyList()
-    }
-}
+    val ja = arrayFromResponse(raw) ?: return emptyList()
+    val list = mutableListOf<ChatMessage>()
+    for (i in 0 until ja.length()) {
+        val obj = ja.optJSONObject(i) ?: continue
+        val type = obj.optString("type").ifBlank { obj.optString("role", "") }
+        val created = obj.optJSONObject("time")?.optLong("created", 0L)
+            ?: obj.optLong("created_at", obj.optLong("timestamp", 0L))
 
-private fun takeIfEmpty(s: String): String? = if (s.isEmpty()) null else s
+        when (type) {
+            "user" -> list.add(
+                ChatMessage(
+                    id = obj.optString("id"),
+                    role = "user",
+                    content = obj.optString("text").ifBlank { obj.optString("content", "") },
+                    timestamp = created,
+                    completed = true,
+                ),
+            )
 
-private fun parseToolCalls(obj: JSONObject): List<ToolCall> {
-    val list = mutableListOf<ToolCall>()
-    val tcArr = obj.optJSONArray("tool_calls") ?: return list
-    for (i in 0 until tcArr.length()) {
-        val tc = tcArr.optJSONObject(i) ?: continue
-        val funcName = tc.optJSONObject("function")?.optString("name") ?: tc.optString("tool_name")
-        val funcInput = tc.optJSONObject("function")?.optString("arguments") ?: tc.optString("input")
-        if (funcName != null) {
-            list.add(ToolCall(funcName, funcInput))
+            "assistant" -> {
+                val sb = StringBuilder()
+                val reasoning = StringBuilder()
+                val tools = mutableListOf<ToolCall>()
+                obj.optJSONArray("content")?.let { parts ->
+                    for (j in 0 until parts.length()) {
+                        val part = parts.optJSONObject(j) ?: continue
+                        when (part.optString("type")) {
+                            "text" -> sb.append(part.optString("text"))
+                            "reasoning" -> reasoning.append(part.optString("text"))
+                            "tool" -> tools.add(
+                                ToolCall(
+                                    name = part.optString("name")
+                                        .ifBlank { part.optString("tool") },
+                                    input = part.optString("input").ifBlank { null },
+                                ),
+                            )
+                        }
+                    }
+                }
+                val content = sb.toString().ifBlank { obj.optString("text", "") }
+                val completedAt = obj.optJSONObject("time")?.optLong("completed", 0L) ?: 0L
+                list.add(
+                    ChatMessage(
+                        id = obj.optString("id"),
+                        role = "assistant",
+                        content = content,
+                        timestamp = created,
+                        reasoning = reasoning.toString().ifBlank { null },
+                        toolCalls = tools,
+                        completed = completedAt > 0L,
+                    ),
+                )
+            }
+
+            // Легаси-формат (v1): role + text/content.
+            "assistant_legacy", "model" -> list.add(
+                ChatMessage(
+                    id = obj.optString("id"),
+                    role = "assistant",
+                    content = obj.optString("text").ifBlank { obj.optString("content", "") },
+                    timestamp = created,
+                    completed = true,
+                ),
+            )
         }
     }
     return list
@@ -86,16 +152,20 @@ data class ChatMessage(
     val timestamp: Long = 0,
     val reasoning: String? = null,
     val toolCalls: List<ToolCall> = emptyList(),
+    val completed: Boolean = true,
 )
 
 data class ToolCall(val name: String, val input: String?)
 
 /** ViewModel нативного чата. */
-class ChatViewModel(app: Application, private val serverUrl: String = "", private val sessionCookie: String = "") :
-    AndroidViewModel(app) {
+class ChatViewModel(
+    app: Application,
+    private val serverUrl: String = "",
+    private val sessionCookie: String = "",
+) : AndroidViewModel(app) {
 
     private val api: OpenChamberApi? = if (serverUrl.isNotEmpty()) {
-        OpenChamberApi(serverUrl, if (sessionCookie.isNotEmpty()) sessionCookie else null)
+        OpenChamberApi(serverUrl, sessionCookie.ifEmpty { null })
     } else {
         null
     }
@@ -115,8 +185,16 @@ class ChatViewModel(app: Application, private val serverUrl: String = "", privat
     private val _isLoadingHistory = MutableStateFlow(false)
     val isLoadingHistory: StateFlow<Boolean> = _isLoadingHistory.asStateFlow()
 
+    private val _isLoadingSessions = MutableStateFlow(false)
+    val isLoadingSessions: StateFlow<Boolean> = _isLoadingSessions.asStateFlow()
+
+    private val _isSending = MutableStateFlow(false)
+    val isSending: StateFlow<Boolean> = _isSending.asStateFlow()
+
     private val _sessionsList = MutableStateFlow<List<SessionModel>>(emptyList())
     val sessionsList: StateFlow<List<SessionModel>> = _sessionsList.asStateFlow()
+
+    private var pollJob: Job? = null
 
     init {
         loadSessionsList()
@@ -126,15 +204,97 @@ class ChatViewModel(app: Application, private val serverUrl: String = "", privat
         _error.value = msg
     }
 
+    private fun scoped(directory: String): OpenChamberApi? {
+        if (serverUrl.isEmpty()) return null
+        return OpenChamberApi(serverUrl, sessionCookie.ifEmpty { null }, directory)
+    }
+
+    /**
+     * Загрузка списка сессий.
+     *
+     * Сначала без директории (сервер отвечает для проекта по умолчанию).
+     * Если пусто — берём проекты через `/api/project` и суммируем сессии
+     * каждого проекта, передавая директорию заголовком `x-opencode-directory`.
+     */
     fun loadSessionsList() {
         viewModelScope.launch {
-            val a = api ?: return@launch
+            val a = api ?: run {
+                _error.value = "Нет подключения к серверу"
+                return@launch
+            }
+            _isLoadingSessions.value = true
+            _error.value = null
             try {
-                val raw = a.getRaw("/api/session")
-                if (raw != null) {
-                    _sessionsList.value = listOfSessionsFromRaw(raw)
+                val r = a.get("/api/session")
+                var sessions = if (r.isSuccessful && r.body != null) {
+                    listOfSessionsFromRaw(r.body)
+                } else {
+                    emptyList()
+                }
+
+                if (sessions.isEmpty()) {
+                    sessions = loadSessionsAcrossProjects(a)
+                }
+
+                _sessionsList.value = sessions
+                if (sessions.isEmpty() && !r.isSuccessful) {
+                    _error.value = describeHttp("Не удалось загрузить сессии", r.code, r.body)
                 }
             } catch (e: Exception) {
+                _error.value = "Ошибка загрузки сессий: ${e.message}"
+            } finally {
+                _isLoadingSessions.value = false
+            }
+        }
+    }
+
+    private suspend fun loadSessionsAcrossProjects(a: OpenChamberApi): List<SessionModel> {
+        val projectsRaw = a.getRaw("/api/project") ?: return emptyList()
+        val arr = try {
+            val t = projectsRaw.trim()
+            if (t.startsWith("[")) JSONArray(t) else JSONObject(t).optJSONArray("data")
+        } catch (e: JSONException) {
+            null
+        } ?: return emptyList()
+
+        val result = LinkedHashMap<String, SessionModel>()
+        for (i in 0 until arr.length()) {
+            val p = arr.optJSONObject(i) ?: continue
+            val dir = p.optString("canonical").ifBlank { p.optString("directory") }
+            if (dir.isBlank()) continue
+            val scoped = scoped(dir) ?: continue
+            val r = scoped.get("/api/session")
+            if (r.isSuccessful && r.body != null) {
+                for (s in listOfSessionsFromRaw(r.body)) {
+                    result.putIfAbsent(s.id, s.copy(directory = s.directory.ifBlank { dir }))
+                }
+            }
+        }
+        return result.values.sortedByDescending { it.updatedAt }
+    }
+
+    /** Создаёт новую сессию и обновляет список. */
+    fun createSessionOnServer() {
+        viewModelScope.launch {
+            val a = api ?: return@launch
+            _isLoadingSessions.value = true
+            try {
+                val directory = _sessionsList.value.firstOrNull()?.directory?.takeIf { it.isNotBlank() }
+                val body = JSONObject().apply {
+                    if (directory != null) {
+                        put("location", JSONObject().put("directory", directory))
+                    }
+                }
+                val r = a.post("/api/session", body.toString())
+                if (r.isSuccessful) {
+                    loadSessionsList()
+                } else {
+                    _error.value = describeHttp("Не удалось создать сессию", r.code, r.body)
+                }
+            } catch (e: Exception) {
+                _error.value = "Ошибка создания сессии: ${e.message}"
+            } finally {
+                _isLoadingSessions.value = false
             }
         }
     }
@@ -143,132 +303,104 @@ class ChatViewModel(app: Application, private val serverUrl: String = "", privat
         _sessionId.value = id
         _messages.value = emptyList()
         loadHistory(id)
-        startEventStream(id)
+        startPolling()
     }
 
     private fun loadHistory(sessionId: String) {
         viewModelScope.launch {
             _isLoadingHistory.value = true
             try {
+                if (refreshMessages(sessionId)) return@launch
+                // Резервные пути для нестандартных версий сервера.
                 val a = api ?: return@launch
-                var raw = a.getRaw("/api/session/$sessionId/history")
-                if (raw == null) raw = a.getRaw("/api/session/$sessionId/messages")
-                if (raw == null) raw = a.getRaw("/api/sessions/$sessionId")
-                if (raw != null) {
-                    _messages.value = listOfMessagesFromRaw(raw)
+                for (path in listOf(
+                    "/api/session/$sessionId/messages",
+                    "/api/session/$sessionId/history",
+                )) {
+                    val r = a.get(path)
+                    if (r.isSuccessful && r.body != null) {
+                        _messages.value = listOfMessagesFromRaw(r.body)
+                        break
+                    }
                 }
             } catch (e: Exception) {
+                _error.value = "Ошибка загрузки сообщений: ${e.message}"
+            } finally {
+                _isLoadingHistory.value = false
             }
-            _isLoadingHistory.value = false
+        }
+    }
+
+    /** Читает сообщения сессии. Возвращает true при успехе. */
+    private suspend fun refreshMessages(sessionId: String): Boolean {
+        val a = api ?: return false
+        val r = a.get("/api/session/$sessionId/message")
+        if (!r.isSuccessful || r.body == null) return false
+        val parsed = listOfMessagesFromRaw(r.body)
+        _messages.value = parsed
+        val last = parsed.lastOrNull()
+        _isStreaming.value = last?.role == "assistant" && !last.completed
+        return true
+    }
+
+    private fun startPolling() {
+        pollJob?.cancel()
+        pollJob = viewModelScope.launch {
+            while (isActive) {
+                val id = _sessionId.value ?: break
+                runCatching { refreshMessages(id) }
+                delay(1500)
+            }
         }
     }
 
     fun sendPrompt(content: String, systemPrompt: String? = null) {
         val id = _sessionId.value ?: return
+        if (content.isBlank()) return
         viewModelScope.launch {
             val a = api ?: return@launch
+            _isSending.value = true
+            _error.value = null
+            // Оптимистично показываем сообщение пользователя.
+            val shown = content
+            _messages.value = _messages.value + ChatMessage(
+                id = "local-${System.currentTimeMillis()}",
+                role = "user",
+                content = shown,
+            )
             try {
-                val safe = content.replace("\"", "\\\"").replace("\n", "\\n")
-                val baseBody = """{"prompt":"$safe","stream":true}"""
-                val body = if (systemPrompt != null) {
-                    val spSafe = systemPrompt.replace("\"", "\\\"").replace("\n", "\\n")
-                    baseBody + ""","system_prompt":"$spSafe""""
+                val text = if (systemPrompt.isNullOrBlank()) content else "$systemPrompt\n\n$content"
+                val body = JSONObject().put("text", text).toString()
+                val r = a.post("/api/session/$id/prompt", body)
+                if (!r.isSuccessful) {
+                    _error.value = describeHttp("Не удалось отправить", r.code, r.body)
                 } else {
-                    baseBody
+                    _isStreaming.value = true
+                    refreshMessages(id)
+                    startPolling()
                 }
-                a.postRaw("/api/session/$id/prompt", body)
             } catch (e: Exception) {
-                _error.value = "Ошибка: ${e.message}"
+                _error.value = "Ошибка отправки: ${e.message}"
+            } finally {
+                _isSending.value = false
             }
         }
     }
 
-    private var eventSource: okhttp3.WebSocket? = null
-
-    private fun startEventStream(sessionId: String) {
-        var closed: okhttp3.WebSocket? = null
-        synchronized(this) {
-            if (eventSource != null) {
-                closed = eventSource
-                eventSource = null
-            }
+    private fun describeHttp(what: String, code: Int, body: String?): String {
+        val detail = body?.takeIf { it.isNotBlank() }?.take(180)
+        return when {
+            code == 0 -> "$what: сервер недоступен"
+            code == 401 || code == 403 -> "$what: нет доступа (сессия истекла — войдите заново)"
+            code == 404 -> "$what: не найдено (HTTP 404)"
+            detail != null -> "$what (HTTP $code): $detail"
+            else -> "$what (HTTP $code)"
         }
-        if (closed != null) {
-            closed.close(1000, "new session")
-        }
-        val a = api ?: return
-        try {
-            val url = "$serverUrl/api/event?session=$sessionId"
-            val ws = a.client.newWebSocket(a.createSSERequest(url), object : okhttp3.WebSocketListener() {
-                private var currentType: String = ""
-                private var buffer: String = ""
-
-                override fun onMessage(ws: okhttp3.WebSocket, text: String) {
-                    val lines = text.split('\n')
-                    for (line in lines) {
-                        when {
-                            line.startsWith("event: ") -> currentType = line.substringAfter(' ').trim()
-                            line.startsWith("data: ") -> buffer += line.substringAfter(' ').trim()
-                            line.isBlank() -> {
-                                if (buffer.isNotEmpty() && currentType.isNotEmpty()) {
-                                    handleSseEvent(currentType, buffer.trim())
-                                }
-                                buffer = ""
-                                currentType = ""
-                            }
-                        }
-                    }
-                }
-
-                override fun onFailure(ws: okhttp3.WebSocket, t: Throwable, response: okhttp3.Response?) {
-                    _error.value = "Соединение потеряно"
-                }
-
-                override fun onClosed(ws: okhttp3.WebSocket, code: Int, reason: String) {
-                }
-            })
-            synchronized(this) { eventSource = ws }
-        } catch (e: Exception) {
-        }
-    }
-
-    private fun handleSseEvent(type: String, data: String) {
-        _isStreaming.value = type in setOf("session.text.delta", "session.reasoning.delta", "session.tool.delta")
-        when (type) {
-            "session.text.started", "session.assistant.started" -> {
-                _messages.value = _messages.value + ChatMessage("", "assistant", data)
-            }
-            "session.text.delta", "session.reasoning.delta" -> {
-                val list = _messages.value.toMutableList()
-                if (list.isNotEmpty()) {
-                    val last = list.last()
-                    list[list.size - 1] = last.copy(content = last.content + data)
-                    _messages.value = list
-                }
-            }
-            "session.updated" -> {
-                _error.value = null
-                _isStreaming.value = false
-            }
-        }
-    }
-
-    fun subscribeGlobalEvents(onEvent: (type: String, rawData: String) -> Unit) {
-        val a = api ?: return
-        a.subscribeEvents(callback = { t, d -> if (d != null) onEvent(t, d) }, onClosed = {})
     }
 
     fun disconnectStream() {
-        var ws: okhttp3.WebSocket? = null
-        synchronized(this) {
-            if (eventSource != null) {
-                ws = eventSource
-                eventSource = null
-            }
-        }
-        if (ws != null) {
-            ws.close(1000, "cleanup")
-        }
+        pollJob?.cancel()
+        pollJob = null
     }
 
     override fun onCleared() {

@@ -162,7 +162,11 @@ object OpenChamberClient {
             .filterKeys { it?.equals("Set-Cookie", ignoreCase = true) == true }
             .values
             .flatten()
+        // Оставляем только `name=value`, без Path/HttpOnly/SameSite.
         return cookies.firstOrNull { it.startsWith("oc_ui_session") }
+            ?.substringBefore(';')
+            ?.trim()
+            ?.takeIf { it.isNotEmpty() }
     }
 
     private fun parseError(body: String): String? =

@@ -465,19 +465,66 @@ fun ChatFlow(appRef: Application, serverUrl: String, sessionCookie: String, snac
 @Composable
 private fun SessionListView(viewModel: ChatViewModel, snackbar: SnackbarHostState) {
     val sessions by viewModel.sessionsList.collectAsStateWithLifecycle()
+    val loading by viewModel.isLoadingSessions.collectAsStateWithLifecycle()
+    val error by viewModel.error.collectAsStateWithLifecycle()
 
-    Scaffold(topBar = {
-        TopAppBar(title = { Text("Сессии") }, actions = {
-            IconButton(onClick = { viewModel.loadSessionsList() }) { Icon(Icons.Filled.Refresh, null) }
-        })
-    }) { padding ->
-        LazyColumn(
-            modifier = Modifier.fillMaxSize().padding(padding),
-            contentPadding = PaddingValues(horizontal = 16.dp, vertical = 8.dp),
-            verticalArrangement = Arrangement.spacedBy(8.dp),
-        ) {
-            items(sessions) { s ->
-                SessionItem(s, onClick = { viewModel.selectSession(s.id) })
+    LaunchedEffect(error) {
+        error?.let {
+            snackbar.showSnackbar(it)
+            viewModel.setError(null)
+        }
+    }
+
+    Scaffold(
+        topBar = {
+            TopAppBar(title = { Text("Сессии") }, actions = {
+                IconButton(onClick = { viewModel.loadSessionsList() }) {
+                    Icon(Icons.Filled.Refresh, "Обновить")
+                }
+            })
+        },
+        floatingActionButton = {
+            FloatingActionButton(onClick = { viewModel.createSessionOnServer() }) {
+                Icon(Icons.Filled.Add, "Новая сессия")
+            }
+        },
+    ) { padding ->
+        Box(Modifier.fillMaxSize().padding(padding)) {
+            when {
+                loading && sessions.isEmpty() -> {
+                    CircularProgressIndicator(Modifier.align(Alignment.Center))
+                }
+
+                sessions.isEmpty() -> {
+                    Column(
+                        Modifier.fillMaxSize().padding(24.dp),
+                        verticalArrangement = Arrangement.Center,
+                        horizontalAlignment = Alignment.CenterHorizontally,
+                    ) {
+                        Text(
+                            "Сессий пока нет",
+                            style = MaterialTheme.typography.titleMedium,
+                        )
+                        Spacer(Modifier.height(6.dp))
+                        Text(
+                            "Нажмите «+», чтобы создать сессию.",
+                            style = MaterialTheme.typography.bodyMedium,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant,
+                        )
+                    }
+                }
+
+                else -> {
+                    LazyColumn(
+                        modifier = Modifier.fillMaxSize(),
+                        contentPadding = PaddingValues(horizontal = 16.dp, vertical = 8.dp),
+                        verticalArrangement = Arrangement.spacedBy(8.dp),
+                    ) {
+                        items(sessions) { s ->
+                            SessionItem(s, onClick = { viewModel.selectSession(s.id) })
+                        }
+                    }
+                }
             }
         }
     }
@@ -503,6 +550,7 @@ private fun ChatView(viewModel: ChatViewModel, snackbar: SnackbarHostState, onBa
     val messages by viewModel.messages.collectAsStateWithLifecycle()
     val streaming by viewModel.isStreaming.collectAsStateWithLifecycle()
     val loading by viewModel.isLoadingHistory.collectAsStateWithLifecycle()
+    val sending by viewModel.isSending.collectAsStateWithLifecycle()
     val error by viewModel.error.collectAsStateWithLifecycle()
     var input by remember { mutableStateOf("") }
 
@@ -558,7 +606,7 @@ private fun ChatView(viewModel: ChatViewModel, snackbar: SnackbarHostState, onBa
                         viewModel.sendPrompt(input)
                         input = ""
                     }
-                }, enabled = input.isNotBlank()) {
+                }, enabled = input.isNotBlank() && !sending) {
                     Icon(Icons.Filled.Send, "Отправить")
                 }
             }

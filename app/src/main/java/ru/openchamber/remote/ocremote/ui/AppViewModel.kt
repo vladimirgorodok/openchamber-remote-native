@@ -99,7 +99,7 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
                     _sessionCookie.value = result.cookie
                     saveProfile(p.copy(password = password.trim()))
                 }
-                OpenChamberClient.LoginResult.NoPasswordNeeded -> _sessionCookie.value = null
+                OpenChamberClient.LoginResult.NoPasswordNeeded -> _sessionCookie.value = ""
                 is OpenChamberClient.LoginResult.Unauthorized -> message = "Неверный пароль"
                 is OpenChamberClient.LoginResult.Failed -> message = result.message
             }
@@ -167,7 +167,7 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
                 SessionResult.Ok
             }
             OpenChamberClient.LoginResult.NoPasswordNeeded -> {
-                _sessionCookie.value = null
+                _sessionCookie.value = ""
                 SessionResult.Ok
             }
             is OpenChamberClient.LoginResult.Unauthorized -> {
@@ -180,7 +180,7 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
                             SessionResult.Ok
                         }
                         OpenChamberClient.LoginResult.NoPasswordNeeded -> {
-                            _sessionCookie.value = null
+                            _sessionCookie.value = ""
                             SessionResult.Ok
                         }
                         is OpenChamberClient.LoginResult.Unauthorized ->
