@@ -23,8 +23,8 @@ android {
         applicationId = "ru.openchamber.remote.ocremote"
         minSdk = 24
         targetSdk = 36
-        versionCode = 2
-        versionName = "0.1.1"
+        versionCode = 3
+        versionName = "0.2.0"
 
         vectorDrawables { useSupportLibrary = true }
         buildConfigField("String", "UPDATE_REPO", "\"vladimirgorodok/openchamber-remote-native\"")
@@ -81,6 +81,7 @@ dependencies {
     implementation("androidx.activity:activity-ktx:1.9.3")
     implementation("androidx.lifecycle:lifecycle-runtime-ktx:2.8.7")
     implementation("androidx.lifecycle:lifecycle-viewmodel-compose:2.8.7")
+    implementation("androidx.lifecycle:lifecycle-runtime-compose:2.8.7")
 
     // Сканирование QR-кода (камера + zxing, без Google Play Services).
     implementation("com.journeyapps:zxing-android-embedded:4.3.0")
