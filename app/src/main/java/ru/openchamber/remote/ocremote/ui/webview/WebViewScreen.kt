@@ -27,6 +27,7 @@ import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.imePadding
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.width
 import androidx.compose.material.icons.Icons
@@ -315,7 +316,10 @@ fun WebViewScreen(
                                 )
                                 DropdownMenuItem(
                                     text = { Text("Открыть в браузере") },
-                                    onClick = { menuOpen = false; Util.openUrl(context, serverUrl) },
+                                    onClick = {
+                                        menuOpen = false
+                                        Util.openUrl(context, SurfaceUrl.apply(serverUrl, desktopMode))
+                                    },
                                     leadingIcon = { Icon(Icons.Filled.OpenInNew, null) },
                                 )
                             }
@@ -324,7 +328,7 @@ fun WebViewScreen(
                 )
             },
         ) { padding ->
-            Box(Modifier.fillMaxSize().padding(padding)) {
+            Box(Modifier.fillMaxSize().padding(padding).imePadding()) {
                 AndroidView(factory = { webView }, modifier = Modifier.fillMaxSize())
                 if (progress < 100) {
                     LinearProgressIndicator(

@@ -26,7 +26,7 @@ class OpenChamberApi(
     private val directory: String? = null,
 ) {
     companion object {
-        private const val USER_AGENT = "OpenChamberNative/0.3.5"
+        private const val USER_AGENT = "OpenChamberNative/0.3.6"
     }
 
     /** Cookie только в виде `name=value` — без атрибутов `Path`/`HttpOnly`. */

@@ -24,6 +24,7 @@ import androidx.compose.foundation.lazy.rememberLazyListState
 import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.filled.ArrowBack
+import androidx.compose.material.icons.automirrored.filled.OpenInNew
 import androidx.compose.material.icons.filled.Add
 import androidx.compose.material.icons.filled.Delete
 import androidx.compose.material.icons.filled.Edit
@@ -84,6 +85,7 @@ import ru.openchamber.remote.ocremote.util.MdFence
 import ru.openchamber.remote.ocremote.util.MdFragment
 import ru.openchamber.remote.ocremote.util.parseInlineMarkdown
 import ru.openchamber.remote.ocremote.util.splitFences
+import ru.openchamber.remote.ocremote.util.Util
 
 class MainActivity : ComponentActivity() {
 
@@ -304,6 +306,12 @@ private fun ServerListScreen(
                     ServerCardItem(
                         p,
                         onOpen = { onOpen(p) },
+                        onOpenBrowser = {
+                            Util.openUrl(
+                                vm.getApplication<Application>(),
+                                ru.openchamber.remote.ocremote.data.SurfaceUrl.apply(p.url, true),
+                            )
+                        },
                         onEdit = { editing = p; showDialog = true },
                         onDelete = { vm.deleteProfile(p) },
                     )
@@ -325,6 +333,7 @@ private fun ServerListScreen(
 private fun ServerCardItem(
     profile: ru.openchamber.remote.ocremote.data.ServerProfile,
     onOpen: () -> Unit,
+    onOpenBrowser: () -> Unit,
     onEdit: () -> Unit,
     onDelete: () -> Unit,
 ) {
@@ -343,6 +352,11 @@ private fun ServerCardItem(
             Box {
                 IconButton(onClick = { menu = true }) { Icon(Icons.Filled.MoreVert, null) }
                 DropdownMenu(expanded = menu, onDismissRequest = { menu = false }) {
+                    DropdownMenuItem(
+                        text = { Text("Открыть в браузере") },
+                        onClick = { menu = false; onOpenBrowser() },
+                        leadingIcon = { Icon(Icons.AutoMirrored.Filled.OpenInNew, null) },
+                    )
                     DropdownMenuItem(
                         text = { Text("Изменить") },
                         onClick = { menu = false; onEdit() },
@@ -467,7 +481,14 @@ fun ChatFlow(appRef: Application, serverUrl: String, sessionCookie: String, snac
             onBack = { showWebView = false },
         )
     } else if (showChat && sessionId != null) {
-        ChatView(chatVm, snackbar, onBack = { showChat = false }, onOpenWebView = { showWebView = true })
+        ChatView(
+            chatVm, snackbar,
+            onBack = { showChat = false },
+            onOpenWebView = { showWebView = true },
+            onOpenBrowser = {
+                Util.openUrl(appRef, ru.openchamber.remote.ocremote.data.SurfaceUrl.apply(serverUrl, true))
+            },
+        )
     } else {
         SessionListView(chatVm, snackbar)
     }
@@ -558,7 +579,7 @@ private fun SessionItem(session: SessionModel, onClick: () -> Unit) {
 
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
-private fun ChatView(viewModel: ChatViewModel, snackbar: SnackbarHostState, onBack: () -> Unit, onOpenWebView: () -> Unit) {
+private fun ChatView(viewModel: ChatViewModel, snackbar: SnackbarHostState, onBack: () -> Unit, onOpenWebView: () -> Unit, onOpenBrowser: () -> Unit) {
     val messages by viewModel.messages.collectAsStateWithLifecycle()
     val streaming by viewModel.isStreaming.collectAsStateWithLifecycle()
     val loading by viewModel.isLoadingHistory.collectAsStateWithLifecycle()
@@ -585,6 +606,9 @@ private fun ChatView(viewModel: ChatViewModel, snackbar: SnackbarHostState, onBa
         TopAppBar(title = { Text("Чат") }, navigationIcon = {
             IconButton(onClick = onBack) { Icon(Icons.AutoMirrored.Filled.ArrowBack, "Назад") }
         }, actions = {
+            IconButton(onClick = onOpenBrowser) {
+                Icon(Icons.AutoMirrored.Filled.OpenInNew, "Открыть в браузере")
+            }
             IconButton(onClick = onOpenWebView) {
                 Icon(Icons.Filled.SwapHoriz, "Открыть в WebView")
             }
