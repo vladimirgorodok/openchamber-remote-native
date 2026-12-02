@@ -20,6 +20,7 @@ import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
+import androidx.compose.foundation.lazy.rememberLazyListState
 import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.filled.ArrowBack
@@ -76,6 +77,7 @@ import ru.openchamber.remote.ocremote.ui.OpenChamberTheme
 import ru.openchamber.remote.ocremote.ui.chat.ChatMessage
 import ru.openchamber.remote.ocremote.ui.chat.SessionModel
 import ru.openchamber.remote.ocremote.ui.chat.ChatViewModel
+import ru.openchamber.remote.ocremote.ui.webview.WebViewScreen
 import ru.openchamber.remote.ocremote.util.FragType
 import ru.openchamber.remote.ocremote.util.MdFence
 import ru.openchamber.remote.ocremote.util.MdFragment
@@ -453,9 +455,18 @@ fun ChatFlow(appRef: Application, serverUrl: String, sessionCookie: String, snac
     }
     val sessionId by chatVm.sessionId.collectAsStateWithLifecycle()
     var showChat by remember(sessionId) { mutableStateOf(sessionId != null) }
+    var showWebView by remember { mutableStateOf(false) }
 
-    if (showChat && sessionId != null) {
-        ChatView(chatVm, snackbar, onBack = { showChat = false })
+    if (showWebView) {
+        WebViewScreen(
+            context = appRef,
+            serverUrl = serverUrl,
+            sessionCookie = sessionCookie,
+            snackbar = snackbar,
+            onBack = { showWebView = false },
+        )
+    } else if (showChat && sessionId != null) {
+        ChatView(chatVm, snackbar, onBack = { showChat = false }, onOpenWebView = { showWebView = true })
     } else {
         SessionListView(chatVm, snackbar)
     }
@@ -546,13 +557,21 @@ private fun SessionItem(session: SessionModel, onClick: () -> Unit) {
 
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
-private fun ChatView(viewModel: ChatViewModel, snackbar: SnackbarHostState, onBack: () -> Unit) {
+private fun ChatView(viewModel: ChatViewModel, snackbar: SnackbarHostState, onBack: () -> Unit, onOpenWebView: () -> Unit) {
     val messages by viewModel.messages.collectAsStateWithLifecycle()
     val streaming by viewModel.isStreaming.collectAsStateWithLifecycle()
     val loading by viewModel.isLoadingHistory.collectAsStateWithLifecycle()
     val sending by viewModel.isSending.collectAsStateWithLifecycle()
     val error by viewModel.error.collectAsStateWithLifecycle()
     var input by remember { mutableStateOf("") }
+    val listState = rememberLazyListState()
+
+    // Автоскролл к последнему сообщению при изменении списка.
+    LaunchedEffect(messages.size) {
+        if (messages.isNotEmpty()) {
+            listState.animateScrollToItem(messages.size - 1)
+        }
+    }
 
     LaunchedEffect(viewModel.error.value) {
         viewModel.error.value?.let { msg ->
@@ -564,11 +583,16 @@ private fun ChatView(viewModel: ChatViewModel, snackbar: SnackbarHostState, onBa
     Scaffold(topBar = {
         TopAppBar(title = { Text("Чат") }, navigationIcon = {
             IconButton(onClick = onBack) { Icon(Icons.AutoMirrored.Filled.ArrowBack, "Назад") }
+        }, actions = {
+            IconButton(onClick = onOpenWebView) {
+                Icon(Icons.Filled.OpenInNew, "Открыть в WebView")
+            }
         })
     }) { padding ->
         Column(Modifier.fillMaxSize().padding(padding)) {
             LazyColumn(
                 modifier = Modifier.weight(1f),
+                state = listState,
                 contentPadding = PaddingValues(horizontal = 16.dp, vertical = 8.dp),
                 verticalArrangement = Arrangement.spacedBy(8.dp),
             ) {

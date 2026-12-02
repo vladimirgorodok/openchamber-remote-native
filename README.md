@@ -1,6 +1,6 @@
 # OpenChamber Remote Native
 
-Нативный Android-клиент для управления сервером OpenChamber. Jetpack Compose + Kotlin, без WebView-обёртки (первый релиз с WebView, дальше — полностью нативный UI).
+Нативный Android-клиент для управления сервером OpenChamber. Jetpack Compose + Kotlin. Два режима: нативный чат и полный WebView-интерфейс сервера с возможностью переключения.
 
 ## Что делает
 
@@ -8,7 +8,8 @@
 - Автоматический вход по сохранённому паролю
 - Поиск сервера в подсети (UDP/TCP сканирование)
 - Сканирование QR-кода для быстрого подключения
-- Родной веб-интерфейс через WebView (в v0.1+)
+- **Нативный чат** с историей сообщений, стримингом и markdown-рендерингом
+- **WebView-режим** — полный интерфейс сервера с управлением расположением элементов, режимом ПК/телефон
 - Автообновление из GitHub Releases
 
 ## Установка
@@ -32,15 +33,18 @@ APK-файлы публикуются в [GitHub Releases](https://github.com/vl
 При каждом push на `main` собирается debug-APK и архивируется как артефакт.  
 При создании тега `v*` собирается release-APK и публикуется в GitHub Release.
 
-## Архитектура (v0.1+)
+## Архитектура (v0.3+)
 
-Первый релиз содержит **WebView-обёртку** с собственным интерфейсом списка серверов и настроек. В дальнейшем WebView будет заменён на полностью нативные экраны: чаты, файлы, проекты, терминал.
+Приложение работает в двух режимах, переключаемых на экране чата:
+- **Нативный чат** — полный Compose UI для общения с сессиями
+- **WebView** — полный интерфейс сервера OpenChamber с режимом ПК/телефон, автовходом и управлением расположением элементов
 
 ```
 ru.openchamber.remote.ocremote
-├── data/          # Сервисы: ProfileStore, ConnectLinkParser, Discovery, OpenChamberClient
-├── ui/            # Compose-экраны: SetupScreen, WebViewScreen, Theme
-└── util/          # Утилиты: APK installer, URL opener
+├── data/          # Сервисы: ProfileStore, ConnectLinkParser, Discovery, OpenChamberClient, OpenChamberApi
+├── ui/            # Compose-экраны: SetupScreen, ChatView, SessionListView, WebViewScreen, Theme
+├── ui/webview/    # WebViewScreen — полный интерфейс сервера
+└── util/          # Утилиты: APK installer, URL opener, MarkdownRenderer
 ```
 
 ## API
