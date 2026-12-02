@@ -15,6 +15,7 @@ import kotlinx.coroutines.Job
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
+import kotlinx.coroutines.flow.combine
 import kotlinx.coroutines.launch
 import ru.openchamber.remote.ocremote.BuildConfig
 import ru.openchamber.remote.ocremote.data.ConnectLink
@@ -24,6 +25,7 @@ import ru.openchamber.remote.ocremote.data.OpenChamberClient
 import ru.openchamber.remote.ocremote.data.ProfileStore
 import ru.openchamber.remote.ocremote.data.ServerProfile
 import ru.openchamber.remote.ocremote.data.UpdateChecker
+import ru.openchamber.remote.ocremote.notify.AgentWatchService
 import ru.openchamber.remote.ocremote.util.Util
 import java.io.File
 
@@ -40,6 +42,27 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
     private val _sessionCookie = MutableStateFlow<String?>(null)
     val sessionCookie: StateFlow<String?> = _sessionCookie.asStateFlow()
 
+    var agentNotifications by mutableStateOf(settings.getBoolean(KEY_AGENT_NOTIF, false))
+        private set
+
+    init {
+        // Следим за активной сессией и включаем/выключаем фоновое наблюдение.
+        viewModelScope.launch {
+            combine(_activeProfile, _sessionCookie) { p, c -> p to c }
+                .collect { (p, c) -> syncWatcher(p?.url, c) }
+        }
+    }
+
+    /** Запускает или останавливает фоновую службу уведомлений под текущее состояние. */
+    private fun syncWatcher(serverUrl: String?, cookie: String?) {
+        val ctx = getApplication<Application>()
+        val ready = !serverUrl.isNullOrBlank() && !cookie.isNullOrBlank()
+        if (agentNotifications && ready) {
+            AgentWatchService.start(ctx, serverUrl!!, cookie!!)
+        } else {
+            AgentWatchService.stop(ctx)
+        }
+    }
     // --- mutableStateOf для локальных/нереактивных свойств ---
     var profiles by mutableStateOf(store.load())
         private set
@@ -65,6 +88,13 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
     fun updateDesktopMode(enabled: Boolean) {
         desktopMode = enabled
         settings.edit().putBoolean(KEY_DESKTOP_MODE, enabled).apply()
+    }
+
+    /** Включение/выключение фонового наблюдения за завершением задач агента. */
+    fun setAgentNotifications(enabled: Boolean) {
+        agentNotifications = enabled
+        settings.edit().putBoolean(KEY_AGENT_NOTIF, enabled).apply()
+        syncWatcher(_activeProfile.value?.url, _sessionCookie.value)
     }
 
     /** Подключение к серверу: запускает асинхронный логин. */
@@ -253,5 +283,6 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
 
     private companion object {
         const val KEY_DESKTOP_MODE = "desktop_mode"
+        const val KEY_AGENT_NOTIF = "agent_notifications"
     }
 }

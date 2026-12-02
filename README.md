@@ -1,15 +1,22 @@
 # OpenChamber Remote Native
 
-Нативный Android-клиент для управления сервером OpenChamber. Jetpack Compose + Kotlin. Два режима: нативный чат и полный WebView-интерфейс сервера с возможностью переключения.
+Android-пульт для сервера OpenChamber. Jetpack Compose + Kotlin.
+
+Приложение подключается к серверу OpenChamber на планшете по локальной сети,
+выполняет вход и открывает **полный веб-интерфейс** сервера во встроенном WebView
+(или во внешнем браузере). Плюс — нативная функция, которой нет у браузера:
+**уведомление, когда агент закончил задачу**.
 
 ## Что делает
 
-- Подключается к серверу OpenChamber по локальной сети (Wi-Fi / точка доступа)
-- Автоматический вход по сохранённому паролю
 - Поиск сервера в подсети (UDP/TCP сканирование)
 - Сканирование QR-кода для быстрого подключения
-- **Нативный чат** с историей сообщений, стримингом и markdown-рендерингом
-- **WebView-режим** — полный интерфейс сервера с управлением расположением элементов, режимом ПК/телефон
+- Автоматический вход по паролю (cookie помнит сессию)
+- **WebView-интерфейс** OpenChamber: режим ПК/телефон, автовход, вложения, камера/микрофон
+- **Открыть в браузере** — на случай, если удобнее системный браузер (например, для PWA:
+  «Добавить на главный экран»)
+- **Уведомления о завершении задач** — фоновый сервис опрашивает сервер и присылает
+  push, когда агент закончил ответ в любой сессии
 - Автообновление из GitHub Releases
 
 ## Установка
@@ -30,26 +37,33 @@ APK-файлы публикуются в [GitHub Releases](https://github.com/vl
 
 ### CI
 
-При каждом push на `main` собирается debug-APK и архивируется как артефакт.  
+При каждом push на `main` собирается debug-APK и архивируется как артефакт.
 При создании тега `v*` собирается release-APK и публикуется в GitHub Release.
 
-## Архитектура (v0.3+)
-
-Приложение работает в двух режимах, переключаемых на экране чата:
-- **Нативный чат** — полный Compose UI для общения с сессиями
-- **WebView** — полный интерфейс сервера OpenChamber с режимом ПК/телефон, автовходом и управлением расположением элементов
+## Устройство
 
 ```
 ru.openchamber.remote.ocremote
-├── data/          # Сервисы: ProfileStore, ConnectLinkParser, Discovery, OpenChamberClient, OpenChamberApi
-├── ui/            # Compose-экраны: SetupScreen, ChatView, SessionListView, WebViewScreen, Theme
+├── data/          # ProfileStore, ConnectLinkParser, Discovery, OpenChamberClient,
+│                  # OpenChamberApi, ActiveSessionStore, SurfaceUrl, UpdateChecker
+├── notify/        # AgentWatchService — фоновое наблюдение за завершением задач
+├── ui/            # AppViewModel, BrowserHandoff, Theme
 ├── ui/webview/    # WebViewScreen — полный интерфейс сервера
-└── util/          # Утилиты: APK installer, URL opener, MarkdownRenderer
+└── util/          # APK installer, URL opener
 ```
+
+### Уведомления о завершении
+
+`AgentWatchService` — foreground-сервис (`dataSync`). Раз в несколько секунд он
+читает `/api/session` и последнее сообщение каждой сессии. Завершение определяется
+по `time.completed > 0` у assistant-сообщения: как только ответ перешёл в
+«завершён», приходит одно уведомление. Включается/выключается кнопкой в шапке
+списка серверов. Нужны разрешения `POST_NOTIFICATIONS`, `FOREGROUND_SERVICE`,
+`FOREGROUND_SERVICE_DATA_SYNC`.
 
 ## API
 
-Сервер OpenChmerce проксирует API OpenCode + свои маршруты:
+Сервер OpenChamber проксирует API OpenCode + свои маршруты:
 
 | Маршрут | Описание |
 |---------|----------|
@@ -57,24 +71,5 @@ ru.openchamber.remote.ocremote
 | `POST /auth/session` | Вход по паролю → cookie `oc_ui_session_<port>` |
 | `GET /api/session` | Список сессий |
 | `POST /api/session/<id>/prompt` | Отправить запрос (стриминг) |
+| `GET /api/session/<id>/message` | Сообщения сессии (`time.completed` у assistant) |
 | `GET /api/event` | SSE-поток всех событий |
-| `GET /api/fs/list` | Дерево файлов |
-| `GET /api/pty` | Терминал (WebSocket) |
-
-Полная документация: https://opencode.ai/docs/api
-
-## Тестирование
-
-Unit-тесты покрывают чистую логику без Android API:
-- `SurfaceUrlTest` — работа с surface-флагами URL
-- `ConnectLinkParserTest` — парсинг QR-ссылок (v2 base64, host:port, openchamber://connect)
-- `UpdateCheckerTest` — сравнение версий semver
-- `ServerProfileTest` — нормализация URL адресов
-
-```bash
-./gradlew testDebugUnitTest
-```
-
-## License
-
-MIT
