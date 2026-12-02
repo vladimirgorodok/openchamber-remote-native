@@ -91,7 +91,7 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
     }
 
     /** Включение/выключение фонового наблюдения за завершением задач агента. */
-    fun setAgentNotifications(enabled: Boolean) {
+    fun updateAgentNotifications(enabled: Boolean) {
         agentNotifications = enabled
         settings.edit().putBoolean(KEY_AGENT_NOTIF, enabled).apply()
         syncWatcher(_activeProfile.value?.url, _sessionCookie.value)

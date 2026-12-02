@@ -219,7 +219,7 @@ private fun ServerListScreen(
                 title = { Text("OpenChamber Native") },
                 actions = {
                     IconButton(onClick = {
-                        vm.setAgentNotifications(!vm.agentNotifications)
+                        vm.updateAgentNotifications(!vm.agentNotifications)
                     }) {
                         Icon(
                             if (vm.agentNotifications) Icons.Filled.NotificationsActive
@@ -246,7 +246,7 @@ private fun ServerListScreen(
                                 },
                                 onClick = {
                                     menuOpen = false
-                                    vm.setAgentNotifications(!vm.agentNotifications)
+                                    vm.updateAgentNotifications(!vm.agentNotifications)
                                 },
                                 leadingIcon = {
                                     Icon(
