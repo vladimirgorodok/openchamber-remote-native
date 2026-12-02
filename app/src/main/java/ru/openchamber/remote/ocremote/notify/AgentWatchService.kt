@@ -140,7 +140,7 @@ class AgentWatchService : Service() {
             PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE,
         )
         val n = NotificationCompat.Builder(this, CHANNEL_DONE)
-            .setSmallIcon(R.mipmap.ic_launcher)
+            .setSmallIcon(R.drawable.ic_launcher_monochrome)
             .setContentTitle("Агент закончил")
             .setContentText(title)
             .setAutoCancel(true)
@@ -153,7 +153,7 @@ class AgentWatchService : Service() {
 
     private fun buildOngoing(): Notification =
         NotificationCompat.Builder(this, CHANNEL_RUN)
-            .setSmallIcon(R.mipmap.ic_launcher)
+            .setSmallIcon(R.drawable.ic_launcher_monochrome)
             .setContentTitle("OpenChamber")
             .setContentText("Слежу за завершением задач агента")
             .setOngoing(true)
