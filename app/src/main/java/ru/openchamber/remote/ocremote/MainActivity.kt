@@ -585,7 +585,7 @@ private fun ChatView(viewModel: ChatViewModel, snackbar: SnackbarHostState, onBa
             IconButton(onClick = onBack) { Icon(Icons.AutoMirrored.Filled.ArrowBack, "Назад") }
         }, actions = {
             IconButton(onClick = onOpenWebView) {
-                Icon(Icons.Filled.OpenInNew, "Открыть в WebView")
+                Icon(Icons.Filled.SwapHoriz, "Открыть в WebView")
             }
         })
     }) { padding ->
