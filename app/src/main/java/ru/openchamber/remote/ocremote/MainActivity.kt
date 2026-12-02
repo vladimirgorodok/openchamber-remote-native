@@ -75,6 +75,8 @@ import com.journeyapps.barcodescanner.ScanContract
 import com.journeyapps.barcodescanner.ScanOptions
 import ru.openchamber.remote.ocremote.data.ConnectLinkParser
 import ru.openchamber.remote.ocremote.ui.AppViewModel
+import ru.openchamber.remote.ocremote.ui.BrowserHandoff
+import ru.openchamber.remote.ocremote.ui.BrowserHandoffHost
 import ru.openchamber.remote.ocremote.ui.OpenChamberTheme
 import ru.openchamber.remote.ocremote.ui.chat.ChatMessage
 import ru.openchamber.remote.ocremote.ui.chat.SessionModel
@@ -85,7 +87,6 @@ import ru.openchamber.remote.ocremote.util.MdFence
 import ru.openchamber.remote.ocremote.util.MdFragment
 import ru.openchamber.remote.ocremote.util.parseInlineMarkdown
 import ru.openchamber.remote.ocremote.util.splitFences
-import ru.openchamber.remote.ocremote.util.Util
 
 class MainActivity : ComponentActivity() {
 
@@ -127,6 +128,7 @@ class MainActivity : ComponentActivity() {
                     }
                     SnackbarHost(snackbar, modifier = Modifier.align(Alignment.BottomCenter))
                 }
+                BrowserHandoffHost()
             }
         }
     }
@@ -307,7 +309,7 @@ private fun ServerListScreen(
                         p,
                         onOpen = { onOpen(p) },
                         onOpenBrowser = {
-                            Util.openUrl(
+                            BrowserHandoff.request(
                                 vm.getApplication<Application>(),
                                 ru.openchamber.remote.ocremote.data.SurfaceUrl.apply(p.url, true),
                             )
@@ -486,7 +488,10 @@ fun ChatFlow(appRef: Application, serverUrl: String, sessionCookie: String, snac
             onBack = { showChat = false },
             onOpenWebView = { showWebView = true },
             onOpenBrowser = {
-                Util.openUrl(appRef, ru.openchamber.remote.ocremote.data.SurfaceUrl.apply(serverUrl, true))
+                BrowserHandoff.request(
+                    appRef,
+                    ru.openchamber.remote.ocremote.data.SurfaceUrl.apply(serverUrl, true),
+                )
             },
         )
     } else {

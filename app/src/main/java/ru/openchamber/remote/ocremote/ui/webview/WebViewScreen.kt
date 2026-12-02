@@ -78,6 +78,7 @@ import ru.openchamber.remote.ocremote.BuildConfig
 import ru.openchamber.remote.ocremote.data.OpenChamberClient
 import ru.openchamber.remote.ocremote.data.SurfaceUrl
 import ru.openchamber.remote.ocremote.ui.OpenChamberTheme
+import ru.openchamber.remote.ocremote.ui.BrowserHandoff
 import ru.openchamber.remote.ocremote.util.Util
 
 private const val DESKTOP_UA =
@@ -318,7 +319,10 @@ fun WebViewScreen(
                                     text = { Text("Открыть в браузере") },
                                     onClick = {
                                         menuOpen = false
-                                        Util.openUrl(context, SurfaceUrl.apply(serverUrl, desktopMode))
+                                        BrowserHandoff.request(
+                                            context,
+                                            SurfaceUrl.apply(serverUrl, desktopMode),
+                                        )
                                     },
                                     leadingIcon = { Icon(Icons.Filled.OpenInNew, null) },
                                 )
